@@ -1,3 +1,4 @@
+import json
 import base64
 import asyncio
 import hashlib
@@ -35,11 +36,14 @@ ACCEPT = {"Accept": "application/json, text/event-stream"}
 
 class ServerTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.workspace = self.root / "workspace"
         self.workspace.mkdir()
         self.policy = self.root / "policy.json"
-        self.policy.write_bytes((SOURCE / "policy.json").read_bytes())
+        # Exercise upgrades from the old implicit workspace configuration.
+        legacy = json.loads((SOURCE / "policy.json").read_text())
+        legacy.pop("version")
+        self.policy.write_text(json.dumps(legacy))
         self.state = self.root / "state"
         self.settings = Settings(ISSUER, CLIENT_ID, SECRET, PIN, (REDIRECT,), self.state, self.policy,
                                  config=self.root / "config", legacy_workspace=self.workspace, runtime=self.root / "run")
@@ -340,7 +344,13 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(".env", listing)
             self.assertNotIn("alias", listing)
             self.assertEqual((await self.tool(token, "read_file", path="safe.txt"))["content"][0]["text"], "inside content")
-            for name in ("../outside.txt", str(outside), "alias", "linked", "./.env"):
+            absolute = await self.tool(token, "read_file", path=str(self.workspace / "safe.txt"))
+            self.assertEqual(absolute["content"][0]["text"], "inside content")
+            with patch.object(Workspace, "sandboxed", return_value=(0, b"", b"", False)) as shell:
+                result = await self.tool(token, "run_shell", subdir=str(self.workspace), command="pwd")
+                self.assertFalse(result["isError"])
+                self.assertEqual(shell.await_args.kwargs["parts"], ())
+            for name in (str(self.workspace / "../outside.txt"), "../outside.txt", str(outside), "alias", "linked", "./.env"):
                 self.assertTrue((await self.tool(token, "read_file", path=name))["isError"], name)
             with patch.object(ApprovalBroker, "request", return_value="deny") as confirm:
                 self.assertTrue((await self.tool(token, "write_file", path="new.txt", content="new"))["isError"])
@@ -493,7 +503,7 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
             save_directory_rule(self.policy, "notes", {**rule, "write": "deny"}, {"read": "deny"})
             listed = await self.tool(token, "list_files", subdir=LEGACY_PREFIX)
             self.assertNotIn("notes/", listed["content"][0]["text"])
-            with patch.object(Workspace, "sandboxed", return_value=(0, b"/workspace", b"", False)) as shell:
+            with patch.object(Workspace, "sandboxed", return_value=(0, bytes(self.workspace), b"", False)) as shell:
                 self.assertFalse((await self.tool(token, "run_shell", subdir=".", command="pwd"))["isError"])
                 shell.assert_awaited_once()
             save_folder(self.policy, "notes", replacement, None)
@@ -600,7 +610,7 @@ class SandboxTest(unittest.IsolatedAsyncioTestCase):
                                      environment={"BUILD_MODE": "test"})
             command = (
                 "set -e; test ! -e /proc/self; test \"$BUILD_MODE\" = test; "
-                "! touch /workspace/new-file; "
+                "if touch new-file; then exit 1; fi; "
                 "test \"$(stat -fc '%b %S' /tmp)\" = '4096 4096'"
             )
             code, _, stderr, _ = await workspace.sandboxed(
@@ -633,7 +643,7 @@ class SandboxTest(unittest.IsolatedAsyncioTestCase):
             workspace.root.mkdir()
             command = (
                 f"set -e; test ! -e '{outside}'; test -z \"${{ADMIN_PIN:-}}\"; "
-                "test \"$PWD\" = /workspace; "
+                f"test \"$PWD\" = '{workspace.root}'; test ! -e /workspace; "
                 "/usr/bin/python -c 'import socket; assert socket.if_nameindex() == [(1, \"lo\")]'; "
                 "echo sandbox > result"
             )

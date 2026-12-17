@@ -19,7 +19,7 @@ from workspace import Workspace
 
 class AdminTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.workspace = self.root / "workspace"
         self.workspace.mkdir()
         self.policy = self.root / "policy.json"
@@ -236,7 +236,7 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
 
         self.prompt.side_effect = real_prompt
         process = Mock(returncode=1, communicate=AsyncMock(return_value=("允许并记住\n".encode(), b"")))
-        with patch("approvals.shutil.which", return_value="/usr/bin/zenity"), patch(
+        with patch("approvals.sys.platform", "linux"), patch("approvals.shutil.which", return_value="/usr/bin/zenity"), patch(
             "approvals.asyncio.create_subprocess_exec", return_value=process,
         ) as started:
             await self.service.tools.call("write_file", "workspace/remembered", content="saved")

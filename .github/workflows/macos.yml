@@ -1,0 +1,22 @@
+name: macOS
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install uv
+      - run: uv sync --locked --python 3.12
+      - run: uv run --locked python -m unittest discover -s tests -v
+      - run: uv run --locked python remote_shell_mcp.py --check-sandbox

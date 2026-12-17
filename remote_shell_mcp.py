@@ -1,3 +1,4 @@
+import sys
 import argparse
 import asyncio
 import hashlib
@@ -49,6 +50,8 @@ def config_directory() -> Path:
 
 def runtime_directory() -> Path:
     configured = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+    if sys.platform == "darwin" and not configured.is_absolute():
+        return config_directory() / "run"
     base = configured if configured.is_absolute() else Path(f"/run/user/{os.getuid()}")
     return base / "arch-remote-mcp"
 
@@ -214,6 +217,8 @@ class Audit:
 
 def sandbox_summary(profile: SandboxProfile, readonly: bool) -> str:
     mode = "只读" if readonly or profile.mount == "readonly" else "读写"
+    if sys.platform == "darwin":
+        return f"macOS Seatbelt · {mode} · 独立临时目录"
     devices = "附加 DRM 渲染节点" if profile.devices == "render" else "基础设备"
     env = "、".join(profile.environment) or "无"
     return f"{mode} · /proc {'可见' if profile.proc else '隐藏'} · /tmp {profile.tmp_mib} MiB · {devices} · 额外变量 {env}"
@@ -257,7 +262,8 @@ class WorkspaceTools:
                 approval.fields.insert(1, ("宿主路径", str(root.joinpath(*parts[1:]))))
             if profile is not None:
                 approval.fields.append(("沙盒", sandbox_summary(profile, decision.readonly)))
-                approval.fields.append(("网络", "使用本机网络" if profile.network == "host" else "离线"))
+                network = "Docker 桥接网络" if sys.platform == "darwin" else "使用本机网络"
+                approval.fields.append(("网络", network if profile.network == "host" else "离线"))
                 if profile.host_passwd:
                     approval.fields.append(("只读挂载", "/etc/passwd"))
                 if profile.active_ssh_target:
@@ -340,8 +346,19 @@ class WorkspaceTools:
     ) -> str:
         data = b""
         requested = subdir if tool == "run_shell" else value
-        parts = tool_parts(requested)
         routing = Policy.load(self.settings.policy)
+        if requested.startswith("/"):
+            path = Path(requested)
+            if ".." in path.parts or chr(0) in requested or len(requested.encode()) > 4096:
+                raise Denied("Invalid absolute path.")
+            for alias, folder in routing.folders.items():
+                if path.is_relative_to(folder):
+                    parts = (alias, *path.relative_to(folder).parts)
+                    break
+            else:
+                raise Denied("Path is outside the configured shared folders.")
+        else:
+            parts = tool_parts(requested)
         explicit = requested == "@folders" or requested.startswith("@folders/")
         if routing.legacy_workspace_alias and not explicit and (
             (parts and parts[0] not in routing.folders) or (not parts and tool == "run_shell")
@@ -380,6 +397,8 @@ class WorkspaceTools:
             approval.fields.append(("客户端", approval.client))
 
         policy, decision, profile = await self.authorize(tool, approval, detail, parts, command)
+        if policy.folders != routing.folders:
+            raise Denied("Shared folders changed during this request.")
         if profile is not None:
             detail["readonly"] = decision.readonly or profile.mount == "readonly"
             detail["devices"] = profile.devices
@@ -413,7 +432,10 @@ class WorkspaceTools:
             else:
                 assert command is not None and profile is not None
                 argv = decision.argv
-                executable = [f"/usr/bin/{argv[0]}", *argv[1:]] if argv else ["/usr/bin/bash", "--noprofile", "--norc", "-c", command]
+                binary = argv[0] if argv else "bash"
+                base = "/bin" if sys.platform == "darwin" and binary in {"bash", "ls", "date", "pwd"} else "/usr/bin"
+                args = argv[1:] if argv else ["--noprofile", "--norc", "-c", command]
+                executable = [f"{base}/{binary}", *args]
                 code, stdout, stderr, truncated = await target.sandboxed(
                     executable, timeout, readonly=decision.readonly, parts=inner, profile=profile,
                 )
@@ -471,9 +493,9 @@ class Service:
         mcp = FastMCP(
             "arch-remote-mcp",
             instructions=(
-                "Access folders that the owner shared from this Linux machine. Call list_files() to see the shared "
-                "folder names. Every path starts with a folder name, for example 'notes/todo.md'. run_shell needs "
-                "subdir set to a shared folder (or a directory inside one); it appears as /workspace in the shell "
+                "Access folders that the owner shared from this machine. Call list_files() to see the shared "
+                "folder names. Use a shared absolute path or folder alias, e.g. 'notes/todo.md'. run_shell needs "
+                "subdir set to a shared folder (or a directory inside one); it keeps its host path in the shell "
                 "sandbox. Shell networking is offline by default and can be enabled by the owner for a location. "
                 "Files and shell commands use the same shared folders. Some calls need local approval."
             ),
@@ -493,17 +515,17 @@ class Service:
 
         @mcp.tool()
         async def read_file(path: str) -> str:
-            """Read a UTF-8 text file. The path starts with a shared folder name, e.g. 'project/README.md'."""
+            """Read a UTF-8 text file. Use a shared absolute path or alias."""
             return await tools.call("read_file", path, client=current_client())
 
         @mcp.tool()
         async def write_file(path: str, content: str) -> str:
-            """Create or replace a UTF-8 file (max 64 KiB). The path starts with a shared folder name."""
+            """Create or replace a UTF-8 file (max 64 KiB). Use a shared absolute path or alias."""
             return await tools.call("write_file", path, content=content, client=current_client())
 
         @mcp.tool()
         async def run_shell(command: str, subdir: str = ".", timeout: int | Literal[""] | None = None) -> str:
-            """Run Bash in /workspace. Omit timeout or leave it empty for no server-side limit. Set 1–120 seconds to limit execution."""
+            """Run Bash in the selected directory at its original path. Omit timeout or leave it empty for no server-side limit. Set 1–120 seconds to limit execution."""
             return await tools.call(
                 "run_shell", command, timeout=None if timeout == "" else timeout,
                 subdir=subdir, client=current_client(),
@@ -591,11 +613,15 @@ def bind_admin_socket(settings: Settings, cleanup) -> socket.socket:
 async def check_sandbox() -> None:
     from tempfile import TemporaryDirectory
 
+    if sys.platform == "darwin":
+        from macos_support import probe
+        await probe()
+        return
     with TemporaryDirectory(prefix="mcp-sandbox-") as path:
-        code, stdout, stderr, _ = await Workspace(Path(path), 4096).sandboxed(
+        code, stdout, stderr, _ = await Workspace(Path(path).resolve(), 4096).sandboxed(
             ["/usr/bin/bash", "-c", "pwd"], 5, readonly=True,
         )
-        if code or stdout.strip() != b"/workspace":
+        if code or stdout.strip() != os.fsencode(Path(path).resolve()):
             raise RuntimeError(stderr.decode(errors="replace").strip() or "Sandbox check failed.")
 
 
@@ -609,16 +635,18 @@ def open_admin() -> None:
                 url = json.loads(response.readline(2048))["url"]
     except (OSError, KeyError, ValueError):
         message = "Arch MCP 服务没有运行，无法打开管理界面。\n请先执行 systemctl --user start arch-remote-mcp。"
+        if sys.platform == "darwin":
+            message = "请先启动 Arch MCP 服务，再打开管理界面。"
         raise RuntimeError(message) from None
-    subprocess.Popen(["/usr/bin/xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    subprocess.Popen(["/usr/bin/open" if sys.platform == "darwin" else "/usr/bin/xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
     print(f"已在浏览器中打开 {url.split('#', 1)[0]}")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Remote MCP server for folders shared from an Arch Linux desktop.")
+    parser = argparse.ArgumentParser(description="Remote MCP server for folders shared from Arch Linux or macOS.")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--check-sandbox", action="store_true", help="Test Bubblewrap without starting HTTP.")
+    mode.add_argument("--check-sandbox", action="store_true", help="Test the shell sandbox without starting HTTP.")
     mode.add_argument("--admin", "--edit-permissions", dest="admin", action="store_true",
                       help="Open the local web admin UI of the running service.")
     args = parser.parse_args()
@@ -628,7 +656,7 @@ def main() -> None:
             raise ValueError("Run this server as an unprivileged user.")
         if args.check_sandbox:
             asyncio.run(check_sandbox())
-            print("Bubblewrap sandbox is available.")
+            print("Shell sandbox is available.")
             return
         if args.admin:
             open_admin()

@@ -1,4 +1,6 @@
 {
+  "version": 2,
+  "folders": {},
   "confirm_backend": "zenity",
   "confirm_timeout_seconds": 45,
   "tools": {

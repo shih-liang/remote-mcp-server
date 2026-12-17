@@ -1,3 +1,5 @@
+import errno
+import sys
 import asyncio
 import os
 import signal
@@ -46,6 +48,9 @@ def open_directory(root: Path, parts: tuple[str, ...], create: bool = False):
             child = os.open(part, DIR_FLAGS, dir_fd=fd)
             os.close(fd)
             fd = child
+        if sys.platform == "darwin":
+            from macos_support import check_path
+            check_path(fd, root.joinpath(*parts))
         yield fd
     finally:
         os.close(fd)
@@ -58,6 +63,12 @@ def shared_folder_problem(path: Path, protected: tuple[Path, ...]) -> str | None
         home / ".ssh", home / ".gnupg", home / ".local/share/keyrings", home / ".password-store",
         home / ".mozilla", home / ".config/systemd", home / ".config/chromium", home / ".config/google-chrome",
     )
+    if sys.platform == "darwin":
+        credentials += (home / "Library", home / ".config/gh", home / ".aws",
+                        Path("/Library"), Path("/Applications"), Path("/System"), Path("/private/etc"),
+                        Path("/private/var/db"), Path("/opt/homebrew"))
+        if path == Path("/Volumes") or (path.is_relative_to("/Users") and not path.is_relative_to(home)):
+            return "请选择自己的共享目录。"
     if not path.is_absolute() or ".." in path.parts or path.as_posix() != str(path):
         return "需要规范的绝对路径。"
     if path in (Path("/"), Path("/home"), Path("/tmp"), Path("/var/tmp"), Path("/mnt"), Path("/media"), Path("/run")):
@@ -87,7 +98,7 @@ def shared_folder_problem(path: Path, protected: tuple[Path, ...]) -> str | None
     except NotADirectoryError:
         return "不是目录。"
     except OSError as exc:
-        if exc.errno == 40:  # ELOOP: a component is a symbolic link
+        if exc.errno == errno.ELOOP:  # ELOOP: a component is a symbolic link
             return "路径中包含符号链接，请选择实际目录。"
         return f"无法打开目录（{exc.strerror}）。"
     return None
@@ -171,6 +182,9 @@ class Workspace:
         with self.directory(parts[:-1]) as parent:
             fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         with os.fdopen(fd, "rb") as handle:
+            if sys.platform == "darwin":
+                from macos_support import check_path
+                check_path(handle.fileno(), self.root.joinpath(*parts))
             info = os.fstat(handle.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise Denied("Only regular files without hard links are readable.")
@@ -191,6 +205,8 @@ class Workspace:
             else:
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise Denied("Only regular files without hard links can be overwritten.")
+                if sys.platform == "darwin" and name not in os.listdir(parent):
+                    raise Denied("Use the exact on-disk file name.")
                 mode = stat.S_IMODE(info.st_mode) & 0o777
 
             temporary = f".mcp-write-{token_hex(12)}"
@@ -211,6 +227,11 @@ class Workspace:
         self, argv: list[str], timeout: int | None, *, readonly: bool, parts: tuple[str, ...] = (),
         profile: SandboxProfile = DEFAULT_SANDBOX,
     ) -> tuple[int, bytes, bytes, bool]:
+        if sys.platform == "darwin":
+            from macos_support import ensure_sandbox, run_native
+            await ensure_sandbox()
+            return await run_native(self, argv, timeout, readonly, parts, profile)
+        destination = str(self.root.joinpath(*parts))
         mount = "--ro-bind-fd" if readonly or profile.mount == "readonly" else "--bind-fd"
         passwd_args = ("--ro-bind", "/etc/passwd", "/etc/passwd") if profile.host_passwd else ()
         network_args = []
@@ -236,13 +257,16 @@ class Workspace:
                 "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
                 *passwd_args, *ssh_args, *proc_args, "--dev", "/dev", *device_args,
                 "--size", str(profile.tmp_mib * 1024**2), "--tmpfs", "/tmp",
-                mount, str(fd), "/workspace", "--chdir", "/workspace",
+                mount, str(fd), destination, "--chdir", destination,
                 "--clearenv", *env_args, "--", *argv,
                 env={"PATH": "/usr/bin", "LANG": "C.UTF-8"},
                 pass_fds=(fd, *(source for source, _ in ssh_mounts)), start_new_session=True,
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
 
+        return await self.collect(proc, timeout)
+
+    async def collect(self, proc: asyncio.subprocess.Process, timeout: int | None) -> tuple[int, bytes, bytes, bool]:
         remaining = self.max_output
         truncated = False
 

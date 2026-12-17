@@ -2,7 +2,7 @@
 name = "arch-remote-mcp"
 version = "0.1.0"
 license = "GPL-3.0-only"
-description = "Single-user remote MCP server for an isolated Arch Linux workspace"
+description = "Single-user remote MCP server for shared folders on Arch Linux and macOS"
 requires-python = ">=3.11"
 dependencies = [
     "httpx>=0.28,<1",

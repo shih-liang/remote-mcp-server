@@ -5,6 +5,7 @@ const notice = document.querySelector("#notice");
 const badge = document.querySelector("#pending");
 const labels = {allow: "允许", ask: "每次确认", deny: "拒绝", inherit: "继承"};
 const permissions = {read: "读取", write: "写入", shell: "Shell"};
+let macOS = false;
 const networkLabels = {offline: "离线", host: "使用本机网络"};
 const toolLabels = {list_files: "列出目录", read_file: "读取文件", write_file: "写入文件", run_shell: "运行 Shell"};
 const outcomeLabels = {owner: "由本机用户处理", timeout: "超时", cancelled: "请求已取消", policy_changed: "审批期间策略已变更"};
@@ -165,7 +166,7 @@ async function overview(background) {
   const sandbox = {checking: "正在检查", ok: "可用", error: "检查失败"}[state.sandbox.status];
   const cards = add(el("div", "cards"),
     add(el("div", "card"), el("h2", "", "MCP 服务"), el("p", "metric", "运行中")),
-    add(el("div", "card"), el("h2", "", "命令沙盒"), el("p", "metric", sandbox),
+    add(el("div", "card"), el("h2", "", macOS ? "命令沙盒 · Seatbelt" : "命令沙盒 · Bubblewrap"), el("p", "metric", sandbox),
       state.sandbox.detail && el("small", "error", state.sandbox.detail)),
     add(el("div", "card"), el("h2", "", "待审批"), el("p", "metric", state.pending + callbacks.length),
       button("打开审批", () => navigate("approvals"))));
@@ -404,12 +405,13 @@ async function sandbox(background) {
   const form = dirty(add(el("div"),
     add(el("div", "grid"),
       field("工作目录挂载", mount, note(mountModes[effective.mount])),
-      field("宿主 /etc/passwd", passwd, note(passwdModes[String(effective.host_passwd)])),
+      macOS ? null : field("宿主 /etc/passwd", passwd, note(passwdModes[String(effective.host_passwd)])),
       field("Shell 网络", network, `当前生效 ${networkLabels[effective.network]}。启用后可连接互联网、局域网和本机端口。下级显式离线时，包含它的上级也离线。`),
-      field("SSH 目标", ssh, `当前生效 ${activeSSH ?? "无"}。需要使用本机网络及宿主 /etc/passwd。`),
-      field("/proc", proc, note(procModes[String(effective.proc)])),
-      field("/tmp 上限（MiB）", tmp, note(effective.tmp_mib)),
-      field("设备", devices, note(deviceModes[effective.devices]))),
+      macOS ? null : field("SSH 目标", ssh, `当前生效 ${activeSSH ?? "无"}。需要使用本机网络及宿主 /etc/passwd。`),
+      macOS ? null : field("/proc", proc, note(procModes[String(effective.proc)])),
+      macOS ? null : field("/tmp 上限（MiB）", tmp, note(effective.tmp_mib)),
+      macOS ? null : field("设备", devices, note(deviceModes[effective.devices]))),
+    macOS ? el("small", "muted", "使用 macOS Seatbelt。命令在所选目录的原路径执行，临时目录由系统分配。") : null,
     field("额外环境变量（JSON）", env, note(mappingValue(effective.environment))),
     el("small", "muted", "环境变量留空时继承。填写 {} 会清除继承的变量。")));
   const save = button("保存沙盒设置", async () => {
@@ -486,7 +488,7 @@ async function settings(background) {
   const globs = textArea(values.denied_file_globs.join("\n"));
   const deny = textArea(values.shell.deny_patterns.join("\n"));
   const allow = textArea(values.shell.allow_patterns.join("\n"));
-  const form = dirty(add(el("div"), field("审批时限（秒）", timeout, "默认 45 秒，可设为 5–120 秒。适用于 Zenity 弹窗和管理页。"),
+  const form = dirty(add(el("div"), field("审批时限（秒）", timeout, "默认 45 秒，可设为 5–120 秒。适用于系统弹窗和管理页。"),
     add(el("div", "grid"), ...Object.entries(defaults).map(([key, control]) => field(toolLabels[key], control))),
     field("禁止访问的路径通配符", globs, "每行一个。"),
     field("Shell 拒绝规则（正则）", deny, "每行一个。命中后直接拒绝。"),
@@ -570,7 +572,7 @@ async function start() {
     try { await api("/api/login", {method: "POST", body: {ticket}}); }
     catch (error) { signInRequired(error.message); return; }
   }
-  await api("/api/state");
+  macOS = (await api("/api/state")).platform === "darwin";
   authenticated = true;
   nav.hidden = false;
   await navigate("overview");

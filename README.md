@@ -1,38 +1,49 @@
 # Arch Remote MCP
 
-单用户 Streamable HTTP MCP 服务。客户端通过 `https://你的域名/mcp` 调用工具。服务监听 `127.0.0.1:8080`，由 Tailscale 或其他 HTTPS 反向代理转发。使用支持 OAuth 授权码、PKCE S256 和自动注册或预注册客户端凭据的 MCP 客户端。
+面向 Arch Linux 和 macOS 的单用户 Streamable HTTP MCP 服务。客户端通过 `https://你的域名/mcp` 调用工具。服务监听 `127.0.0.1:8080`，由 Tailscale 或其他 HTTPS 反向代理转发。使用支持 OAuth 授权码、PKCE S256 和自动注册或预注册客户端凭据的 MCP 客户端。
 
 | 工具 | 默认权限 |
 | --- | --- |
 | `list_files` | 列出工作区目录，隐藏策略禁止的路径和符号链接 |
 | `read_file` | 读取工作区内的 UTF-8 文本 |
-| `write_file` | 经本机 Zenity 弹窗或管理页批准后原子写入或覆盖，单次最多 64 KiB |
-| `run_shell` | 普通命令经本机 Zenity 弹窗或管理页批准后执行。内置识别的少数只读命令可按策略直接执行 |
+| `write_file` | 经本机 系统弹窗或管理页批准后原子写入或覆盖，单次最多 64 KiB |
+| `run_shell` | 普通命令经本机 系统弹窗或管理页批准后执行。内置识别的少数只读命令可按策略直接执行 |
 
-## Arch Linux 启动
+## 安装与初始化
 
-首次安装时执行以下命令。桌面启动器和 systemd 单元默认使用 `~/Documents/arch-mcp`。已克隆项目时跳过 git clone。`libnotify` 提供桌面通知。
+Arch Linux 安装依赖用 `sudo pacman -S git uv bubblewrap zenity libnotify`。macOS 安装 Git 和 uv（例如 `brew install uv`）。macOS 使用原生 Seatbelt 和系统审批对话框，无需 Docker。请使用普通桌面用户运行。
 
 ```bash
-sudo pacman -S git uv bubblewrap zenity libnotify openssl
-mkdir -p ~/Documents
+# 已有本地仓库时直接进入项目目录
 git clone https://github.com/shih-liang/remote-mcp-server.git ~/Documents/arch-mcp
 cd ~/Documents/arch-mcp
 uv sync --locked
+uv run --locked python setup_local.py
 mcp_config="${XDG_CONFIG_HOME:-$HOME/.config}/arch-remote-mcp"
-install -d -m 700 "$mcp_config" ~/mcp-workspace
-test -e "$mcp_config/service.env" || install -m 600 .env.example "$mcp_config/service.env"
-test -e "$mcp_config/policy.json" || install -m 600 policy.json "$mcp_config/policy.json"
-openssl rand -hex 32
-openssl rand -hex 24
-```
-
-仅首次安装时，用两次生成的值分别替换 `OAUTH_CLIENT_SECRET` 和 `ADMIN_PIN`。前者填入 MCP 客户端，后者用于浏览器授权页。可用 `OAUTH_REDIRECT_URIS` 预先登记回调，也可在首次连接时在本机批准客户端自动发来的地址。预设多个地址时用空格分隔，整个值用双引号包起来。
-
-```bash
 uv run --locked python remote_shell_mcp.py --check-sandbox
 uv run --locked --env-file "$mcp_config/service.env" python remote_shell_mcp.py
 ```
+
+首次运行 `setup_local.py` 会生成随机 Client ID、Client Secret 和授权口令，写入私有的 `service.env`。重复运行保留原文件。**默认不共享任何目录。** 启动服务后从管理页「访问位置」添加目录并设置权限。可用 `OAUTH_REDIRECT_URIS` 预先登记回调，也可在首次连接时批准新回调。
+
+### 多台设备
+
+每台独立运行初始化程序，设置自己的 `PUBLIC_BASE_URL`，在客户端按设备名添加各自的 HTTPS 地址。同一台设备重启无需更换 ID。不要在设备间同步 `service.env`、授权数据库或私有配置。ChatGPT CIMD 使用同一个官方客户端标识，每台服务器分别授权。Claude 和 Gemini 使用各服务器的独立动态注册。
+
+### macOS 登录启动
+
+关闭前台实例后执行以下命令。修改服务环境配置后再次执行第一条命令即可重启。可双击仓库内的 `desktop/Arch MCP 管理.command` 打开管理页。
+
+```bash
+uv run --locked python setup_local.py --launch-agent
+.venv/bin/python remote_shell_mcp.py --admin
+# 停止本次登录的服务
+# launchctl bootout "gui/$(id -u)/org.arch-remote-mcp.server"
+```
+
+macOS 可能要求授权访问「文稿」等受保护位置。如登录启动时无法读取项目，可将项目放到 `~/Developer` 下，重新执行安装命令。服务使用系统 Bash、原路径、独立临时目录和默认离线的 Seatbelt 策略。每个进程首次运行 Shell 前会检查目录隔离和只读限制。系统缺少已弃用的 `sandbox-exec` 或检查失败时，Shell 不会退回裸机运行。文件工具仍可用。Linux 的 /proc、DRM、宿主 passwd、SSH 配置挂载和 tmpfs 容量选项不适用于 macOS。
+
+### 连通性检查
 
 另开终端检查。第一个请求应返回 `200`，第二个应返回带 OAuth 发现地址的 `401`。
 
@@ -59,7 +70,7 @@ tailscale funnel --bg 8080
 
 设置 `PROVIDER_DCR=1` 并重启服务后，Claude 选择 OAuth → Automatic registration (DCR)。Gemini 网页版中，在 Settings → Connected Apps → Custom apps 添加 MCP URL，保持 Advanced features 凭据为空。仅接受 Claude 官方固定回调和 Gemini 的 user_bound_custom-mcp- 回调，每个注册绑定一个精确地址。未完成授权的注册最多保留一小时，达到容量上限时先淘汰最早的待授权注册，已授权的注册跨重启保存。Gemini 的自定义应用入口受账号与地区资格限制。 [Gemini 自定义应用帮助](https://support.google.com/gemini/answer/17209137?hl=en) · [Google OAuth 指南](https://developers.google.com/connected-apps/mcp/oauth)
 
-## systemd 用户服务与审批
+## Arch Linux systemd 用户服务与审批
 
 提供的单元从 `~/Documents/arch-mcp` 运行程序。共享目录通过本机管理界面登记，读写仍受当前 Linux 用户及底层文件系统权限限制。目录变更不需要调整服务单元。服务参数、权限策略和 OAuth 客户端登记放在 `$XDG_CONFIG_HOME/arch-remote-mcp`，默认是 `~/.config/arch-remote-mcp`。令牌数据库和审计日志放在 XDG 状态目录。
 
@@ -83,7 +94,7 @@ journalctl --user -u arch-remote-mcp.service -n 30 --no-pager
 
 浏览器连接只监听回环地址的管理端口 `127.0.0.1:8081`，可在环境文件中设定 `ADMIN_PORT`。HTTPS 反向代理继续指向 MCP 端口 8080。启动器通过仅当前用户可用的本机套接字申请一次性票据。票据有效期 60 秒，浏览器登录后服务会清除票据。空闲 12 小时或服务重启后，从应用菜单重新打开即可。远程客户端已有的 OAuth 令牌仍独立有效。
 
-需要确认的工具调用会打开 Zenity 弹窗，显示命令、宿主路径、沙盒模式和客户端身份。在弹窗或浏览器「审批」页可选择允许一次、允许并记住或拒绝。「允许并记住」按弹窗显示的目录和权限保存规则。默认审批时限为 45 秒，可在「设置」中修改。若系统无法打开 Zenity，仍可在浏览器处理同一个请求。
+需要确认的工具调用会打开 系统弹窗，显示命令、宿主路径、沙盒模式和客户端身份。在弹窗或浏览器「审批」页可选择允许一次、允许并记住或拒绝。「允许并记住」按弹窗显示的目录和权限保存规则。默认审批时限为 45 秒，可在「设置」中修改。若系统无法打开 Zenity，仍可在浏览器处理同一个请求。
 
 ### OAuth 客户端
 
@@ -115,11 +126,11 @@ journalctl --user -u arch-remote-mcp.service -n 30 --no-pager
 
 ### Shell 沙盒设置
 
-在「沙盒」选择需要配置的访问位置。保存后，新启动的 Shell 按调用的 `subdir` 选取配置，命令中的 `cd` 只改变沙盒内的工作目录。每一项可继承上级目录，根目录使用下表的默认值。环境变量整组继承，填写 `{}` 会清空该组设置。
+在「沙盒」选择需要配置的访问位置。保存后，新启动的 Shell 按调用的 `subdir` 选取配置，命令中的 `cd` 只改变沙盒内的工作目录。每一项可继承上级目录，Linux 根目录使用下表的默认值。环境变量整组继承，填写 `{}` 会清空该组设置。
 
 | 项目 | 默认值 | 可调权限 |
 | --- | --- | --- |
-| 工作区挂载 | 由目录读写授权决定 | 强制只读，限制 Shell 的 `/workspace`。下级只读规则也会限制包含它的父级挂载 |
+| 工作区挂载 | 由目录读写授权决定 | 强制只读，限制所选目录。下级只读规则也会限制包含它的父级挂载 |
 | 宿主 `/etc/passwd` | 关闭 | 继承、关闭、只读挂载到沙盒内的同一路径 |
 | Shell 网络 | 离线 | 继承、离线、使用本机网络。下级显式设为离线时，也会限制包含它的上级 Shell |
 | SSH 目标 | 关闭 | 继承、关闭或选择已登记的目标。需要开启 Shell 网络和宿主 `/etc/passwd` |
@@ -128,7 +139,7 @@ journalctl --user -u arch-remote-mcp.service -n 30 --no-pager
 | 设备 | 基础虚拟设备 | 附加宿主的 DRM 渲染节点 |
 | 环境变量 | `PATH=/usr/bin`、`HOME=/tmp`、`LANG=C.UTF-8` | 显式添加 `NAME=VALUE`，外部服务环境保持隔离 |
 
-文件工具和 Shell 使用同一个共享目录列表。每次 Shell 调用将选中的共享目录或子目录挂载到 `/workspace`。
+文件工具和 Shell 使用同一个共享目录列表。文件工具和 Shell 的 `subdir` 都可使用配置内的绝对路径或别名。每次命令只开放所选目录或子目录，在原绝对路径执行，不能借此进入未共享的兄弟目录。
 
 开启「使用本机网络」后，可连接互联网、局域网和本机端口，并使用本机的 DNS 和证书配置。IPC、进程和用户命名空间始终独立。设备选项可增加 DRM render 节点。
 

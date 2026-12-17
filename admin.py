@@ -1,3 +1,4 @@
+import sys
 """Loopback management and same-user ticket issuance."""
 import asyncio
 import hashlib
@@ -122,7 +123,11 @@ class Admin:
             peer = writer.get_extra_info("socket")
             if peer is None:
                 return
-            _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if sys.platform == "darwin":
+                from macos_support import peer_uid
+                uid = peer_uid(peer.fileno())
+            else:
+                _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             if uid == os.getuid() and await asyncio.wait_for(reader.readline(), 3) == b"ticket\n":
                 writer.write(json.dumps({"url": self.create_ticket()}).encode() + b"\n")
                 await asyncio.wait_for(writer.drain(), 3)
@@ -185,7 +190,7 @@ class Admin:
         if self.health_task is None or (self.health_task.done() and time.monotonic() - self.health_at > 60):
             self.health_task = asyncio.create_task(self.sandbox_check())
         return JSONResponse({
-            "mcp_url": self.service.oauth.resource, "status": "ok", "sandbox": self.health,
+            "platform": sys.platform, "mcp_url": self.service.oauth.resource, "status": "ok", "sandbox": self.health,
             "notification_error": self.broker.notification_error, "pending": len(self.broker.pending),
             "migration": self.service.migration_notes,
         })
@@ -300,6 +305,9 @@ class Admin:
         data = await payload(request)
         rule = data["rule"]
         profile = SandboxProfile(**rule)
+        if sys.platform == "darwin":
+            from macos_support import validate_profile
+            validate_profile(profile)
         if profile.ssh_target is not None and profile.ssh_target not in targets:
             return error("请选择已登记的 SSH 目标。")
         save_policy_section(self.policy, "sandbox", scope, data["previous"], rule)

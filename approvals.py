@@ -3,6 +3,7 @@ import asyncio
 import logging
 import secrets
 import shutil
+import sys
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -67,13 +68,17 @@ class ApprovalBroker:
 
     async def send_notification(self) -> None:
         executable = shutil.which("notify-send", path="/usr/bin")
-        if not executable:
+        if sys.platform == "darwin":
+            args = ["/usr/bin/osascript", "-e", 'display notification "请打开本机管理界面的审批页。" with title "Arch MCP 有请求待审批"']
+        elif executable:
+            args = [executable, "--app-name=Arch MCP", "Arch MCP 有请求待审批", "请打开本机管理界面的审批页。"]
+        else:
             self.notification_error = "系统没有 notify-send。"
             return
         process = None
         try:
             process = await asyncio.create_subprocess_exec(
-                executable, "--app-name=Arch MCP", "Arch MCP 有请求待审批", "请打开本机管理界面的审批页。",
+                *args,
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             )
             await asyncio.wait_for(process.wait(), timeout=5)
@@ -114,22 +119,39 @@ class ApprovalBroker:
     async def prompt(self, approval: Approval) -> None:
         executable = shutil.which("zenity", path="/usr/bin")
         process = None
-        if executable is None:
+        native = sys.platform == "darwin"
+        if not native and executable is None:
             self.notification_error = "系统没有 Zenity，可以在本页处理审批。"
             self.publish("status")
             return
         remember = "允许并记住"
         sections = [approval.summary, "\n".join(f"{name}  {value}" for name, value in approval.fields),
                     approval.body, approval.remember or ""]
+        text = display_text("\n\n".join(part for part in sections if part))
+        if native:
+            from macos_support import DIALOG
+            # No command text is interpolated into AppleScript.
+            args = ["/usr/bin/osascript", "-e", DIALOG, "--", text, "yes" if approval.remember else "no"]
+        else:
+            args = [executable, "--question", "--title=Arch MCP 请求审批", "--no-markup", "--width=680",
+                    "--default-cancel", "--ok-label=允许一次", "--cancel-label=拒绝",
+                    *(("--extra-button=" + remember,) if approval.remember else ()), "--text=" + text]
         try:
             process = await asyncio.create_subprocess_exec(
-                executable, "--question", "--title=Arch MCP 请求审批", "--no-markup", "--width=680",
-                "--default-cancel", "--ok-label=允许一次", "--cancel-label=拒绝",
-                *(("--extra-button=" + remember,) if approval.remember else ()),
-                "--text=" + display_text("\n\n".join(part for part in sections if part)),
+                *args,
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
             stdout, stderr = await process.communicate()
+            if native:
+                answer = stdout.decode(errors="replace").strip()
+                actions = {"允许一次": "allow", remember: "remember", "拒绝": "deny"}
+                if process.returncode or answer not in actions:
+                    self.notification_error = "macOS 弹窗不可用，请在本页审批。"
+                    self.publish("status")
+                    return
+                self.notification_error = None
+                self.resolve(approval.id, actions[answer], "owner")
+                return
             diagnostic = stderr.decode(errors="replace").lower()
             display_error = any(message in diagnostic for message in ("cannot open display", "failed to open display",
                                                                       "unable to init server", "no display"))
@@ -143,7 +165,7 @@ class ApprovalBroker:
             )
             self.resolve(approval.id, outcome, "owner")
         except OSError:
-            self.notification_error = "Zenity 无法启动，请在本页处理。"
+            self.notification_error = "系统弹窗无法启动，请在本页处理。"
             self.publish("status")
         finally:
             if process is not None and process.returncode is None:
