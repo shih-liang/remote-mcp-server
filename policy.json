@@ -1,0 +1,15 @@
+{
+  "confirm_backend": "zenity",
+  "confirm_timeout_seconds": 45,
+  "tools": {
+    "list_files": "allow",
+    "read_file": "allow",
+    "write_file": "ask",
+    "run_shell": "ask"
+  },
+  "denied_file_globs": [".env", ".env.*", "*.pem", "*.key", ".ssh", ".aws", ".git", "policy.json"],
+  "shell": {
+    "deny_patterns": ["\\b(sudo|mkfs(?:\\.[\\w-]+)?|dd|shutdown|reboot)\\b", "\\bpacman\\s+-R", "\\bchmod\\s+777"],
+    "allow_patterns": ["^(pwd|whoami|uname(?: -[asrmv])?|date|ls(?: -[alh]+)?)$"]
+  }
+}

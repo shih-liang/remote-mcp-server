@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.ruff_cache/
+.policy.json.lock
+service.env
+oauth-clients.json
+*.sqlite3*
+*.jsonl
+*.pem
+*.key
+policy.json.*.bak

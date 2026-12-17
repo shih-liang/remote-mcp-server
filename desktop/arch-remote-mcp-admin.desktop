@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Arch MCP 管理
+Comment=审批远程请求和管理共享目录
+Exec=/bin/sh -c "cd && exec ./Documents/arch-mcp/.venv/bin/python ./Documents/arch-mcp/remote_shell_mcp.py --admin"
+Keywords=Arch;MCP;管理;审批;权限;
+Icon=preferences-system-privacy
+Terminal=false
+Categories=Settings;

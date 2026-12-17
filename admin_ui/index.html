@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Arch MCP 管理</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <aside>
+    <div class="brand">Arch MCP</div>
+    <nav aria-label="管理页面" id="nav" hidden>
+      <button type="button" data-page="overview">概览</button>
+      <button type="button" data-page="approvals">审批 <span id="pending" class="badge" hidden></span></button>
+      <button type="button" data-page="locations">访问位置</button>
+      <button type="button" data-page="sandbox">沙盒</button>
+      <button type="button" data-page="oauth">OAuth 客户端</button>
+      <button type="button" data-page="settings">设置</button>
+    </nav>
+  </aside>
+  <main id="main" aria-live="off"><h1>Arch MCP 管理</h1><p>正在连接本机服务…</p></main>
+  <div id="notice" role="status" hidden></div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+</body>
+</html>

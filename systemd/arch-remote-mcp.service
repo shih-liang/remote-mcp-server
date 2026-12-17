@@ -1,0 +1,25 @@
+[Unit]
+Description=Arch Remote MCP
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Documents/arch-mcp
+EnvironmentFile=%E/arch-remote-mcp/service.env
+ExecStart=%h/Documents/arch-mcp/.venv/bin/python %h/Documents/arch-mcp/remote_shell_mcp.py
+Restart=on-failure
+RestartSec=4s
+UMask=0077
+StateDirectory=arch-remote-mcp
+StateDirectoryMode=0700
+ConfigurationDirectory=arch-remote-mcp
+ConfigurationDirectoryMode=0700
+RuntimeDirectory=arch-remote-mcp
+RuntimeDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=full
+TasksMax=1024
+MemoryMax=80%
+
+[Install]
+WantedBy=graphical-session.target
