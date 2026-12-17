@@ -131,7 +131,7 @@ class ApprovalBroker:
         if native:
             from macos_support import DIALOG
             # No command text is interpolated into AppleScript.
-            args = ["/usr/bin/osascript", "-e", DIALOG, "--", text, "yes" if approval.remember else "no"]
+            args = ["/usr/bin/osascript", "-e", DIALOG, text, "yes" if approval.remember else "no"]
         else:
             args = [executable, "--question", "--title=Arch MCP 请求审批", "--no-markup", "--width=680",
                     "--default-cancel", "--ok-label=允许一次", "--cancel-label=拒绝",

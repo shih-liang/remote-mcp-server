@@ -262,7 +262,7 @@ class WorkspaceTools:
                 approval.fields.insert(1, ("宿主路径", str(root.joinpath(*parts[1:]))))
             if profile is not None:
                 approval.fields.append(("沙盒", sandbox_summary(profile, decision.readonly)))
-                network = "Docker 桥接网络" if sys.platform == "darwin" else "使用本机网络"
+                network = "使用本机网络"
                 approval.fields.append(("网络", network if profile.network == "host" else "离线"))
                 if profile.host_passwd:
                     approval.fields.append(("只读挂载", "/etc/passwd"))
