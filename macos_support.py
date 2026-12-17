@@ -50,9 +50,16 @@ def seatbelt(profile: SandboxProfile, readonly: bool) -> str:
 (version 1)
 (deny default)
 (allow process-exec process-fork sysctl-read)
-(allow file-read-metadata (literal "/"))
+(allow signal process-info* (target same-sandbox))
+(allow file-read* (literal "/"))
+(allow file-read-metadata (literal "/usr") (literal "/System") (literal "/private")
+    (literal "/private/var") (literal "/dev") (literal "/etc") (literal "/var"))
 (allow file-read* file-map-executable
     (subpath "/bin") (subpath "/sbin") (subpath "/usr/bin") (subpath "/usr/sbin")
+    (subpath "/System/Volumes/Preboot/Cryptexes/OS/usr/lib")
+    (subpath "/System/Volumes/Preboot/Cryptexes/OS/System/Library")
+    (subpath "/private/preboot/Cryptexes/OS/usr/lib")
+    (subpath "/private/preboot/Cryptexes/OS/System/Library")
     (subpath "/usr/lib") (subpath "/usr/share") (subpath "/System/Library")
     (literal "/dev/random") (literal "/dev/urandom") (literal "/dev/zero")
     (literal "/private/etc/localtime") (subpath "/private/var/db/timezone")
@@ -104,7 +111,7 @@ async def probe():
         code, out, err, _ = await run_native(target, ["/bin/bash", "--noprofile", "--norc", "-c", cmd],
                                              5, True, (), SandboxProfile())
         if code or out.strip() != os.fsencode(share) or (share / "blocked").exists():
-            raise Denied("Seatbelt isolation check failed: " + err.decode(errors="replace"))
+            raise Denied(f"Seatbelt isolation check failed (exit {code}): " + err.decode(errors="replace"))
 
 
 _verified = False
